@@ -25,6 +25,7 @@ def env_int(name, default):
 
 
 STYLE = os.getenv("STYLE", "preview")
+BUTTON_TEXT = os.getenv("BUTTON_TEXT", "Читать на сайте").strip()
 START_COUNT = env_int("START_COUNT", 4)
 GAP_MINUTES = env_int("GAP_MINUTES", 30)
 MAX_AGE_DAYS = env_int("MAX_AGE_DAYS", 14)
@@ -170,12 +171,20 @@ def telegram(method, **params):
     raise TelegramError("Telegram просит подождать", "stop")
 
 
+def buttons(item):
+    if not BUTTON_TEXT:
+        return {}
+    keyboard = [[{"text": BUTTON_TEXT, "url": news_link(item)}]]
+    return {"reply_markup": {"inline_keyboard": keyboard}}
+
+
 def publish(item, text):
     channel = os.environ["CHANNEL_ID"]
     image = news_image(item)
     if STYLE == "photo" and image and len(text) <= 1024:
         try:
-            telegram("sendPhoto", chat_id=channel, photo=image, caption=text, parse_mode="HTML")
+            telegram("sendPhoto", chat_id=channel, photo=image, caption=text,
+                     parse_mode="HTML", **buttons(item))
             return
         except TelegramError as err:
             if err.kind != "rejected":
@@ -187,6 +196,7 @@ def publish(item, text):
         text=text,
         parse_mode="HTML",
         link_preview_options={"url": news_link(item), "prefer_large_media": True},
+        **buttons(item),
     )
 
 
