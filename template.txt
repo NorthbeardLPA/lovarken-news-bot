@@ -1,0 +1,5 @@
+<b>{title}</b>
+
+{text}
+
+<a href="{link}">Lovarken.com</a>
