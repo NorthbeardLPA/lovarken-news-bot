@@ -1,0 +1,48 @@
+name: Новости в Telegram
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: news-bot
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
+          persist-credentials: false
+
+      - name: Проверить сайт и опубликовать новости
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHANNEL_ID: "@lovarkentg"
+        run: python3 bot.py
+
+      - name: Сохранить список опубликованных
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f posted.json ] || exit 0
+          [ -n "$(git status --porcelain posted.json)" ] || exit 0
+          git config user.name "news-bot"
+          git config user.email "news-bot@users.noreply.github.com"
+          git add posted.json
+          git commit -q -m "Обновлён список опубликованных новостей"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          for attempt in 1 2 3; do
+            git pull -q --rebase -X theirs "$remote" "$GITHUB_REF_NAME" && git push -q "$remote" "HEAD:$GITHUB_REF_NAME" && exit 0
+            sleep 5
+          done
+          echo "Не удалось сохранить posted.json"
+          exit 1
