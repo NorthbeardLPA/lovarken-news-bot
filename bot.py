@@ -5,6 +5,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import date
 from pathlib import Path
@@ -26,6 +27,11 @@ def env_int(name, default):
 
 STYLE = os.getenv("STYLE", "preview")
 BUTTON_TEXT = os.getenv("BUTTON_TEXT", "Читать на сайте").strip()
+EXTRA_BUTTONS = env_int("EXTRA_BUTTONS", 3)
+PREVIEW_ABOVE = os.getenv("PREVIEW_ABOVE", "0") == "1"
+NEWS_LINK = re.compile(r'<a\b[^>]*class="news-link"[^>]*>(.*?)</a>', re.S)
+HREF = re.compile(r'href="([^"]*)"')
+TRIBUTE_WEB = re.compile(r"^https://web\.tribute\.tg/s/([A-Za-z0-9_-]+)/?$")
 START_COUNT = env_int("START_COUNT", 4)
 GAP_MINUTES = env_int("GAP_MINUTES", 30)
 MAX_AGE_DAYS = env_int("MAX_AGE_DAYS", 14)
@@ -97,6 +103,38 @@ def news_link(item):
 def news_image(item):
     src = (item.get("img") or {}).get("src")
     return f"{SITE_URL}/{src}" if isinstance(src, str) and src else None
+
+
+def telegram_friendly(url):
+    match = TRIBUTE_WEB.match(url)
+    if match:
+        return f"https://t.me/tribute/app?startapp=s{match.group(1)}"
+    return url
+
+
+def extra_links(item):
+    if EXTRA_BUTTONS <= 0:
+        return []
+    page = news_link(item)
+    request = urllib.request.Request(
+        f"{page}?t={int(time.time())}", headers={"User-Agent": USER_AGENT}
+    )
+    with urllib.request.urlopen(request, timeout=30) as resp:
+        text = resp.read().decode("utf-8", "replace")
+    links, seen = [], {page, page + ".html"}
+    for match in NEWS_LINK.finditer(text):
+        href = HREF.search(match.group(0))
+        label = html.unescape(re.sub(r"<[^>]+>", "", match.group(1))).strip()
+        if not href or not label:
+            continue
+        url = urllib.parse.urljoin(page, html.unescape(href.group(1)))
+        if urllib.parse.urlparse(url).scheme not in ("http", "https") or url in seen:
+            continue
+        seen.add(url)
+        links.append((label[:40], telegram_friendly(url)))
+        if len(links) >= EXTRA_BUTTONS:
+            break
+    return links
 
 
 def parse_date(text):
@@ -171,20 +209,19 @@ def telegram(method, **params):
     raise TelegramError("Telegram просит подождать", "stop")
 
 
-def buttons(item):
-    if not BUTTON_TEXT:
-        return {}
-    keyboard = [[{"text": BUTTON_TEXT, "url": news_link(item)}]]
-    return {"reply_markup": {"inline_keyboard": keyboard}}
+def buttons(item, extra):
+    keyboard = [[{"text": BUTTON_TEXT, "url": news_link(item)}]] if BUTTON_TEXT else []
+    keyboard += [[{"text": label, "url": url}] for label, url in extra]
+    return {"reply_markup": {"inline_keyboard": keyboard}} if keyboard else {}
 
 
-def publish(item, text):
+def publish(item, text, extra=()):
     channel = os.environ["CHANNEL_ID"]
     image = news_image(item)
     if STYLE == "photo" and image and len(text) <= 1024:
         try:
             telegram("sendPhoto", chat_id=channel, photo=image, caption=text,
-                     parse_mode="HTML", **buttons(item))
+                     parse_mode="HTML", **buttons(item, extra))
             return
         except TelegramError as err:
             if err.kind != "rejected":
@@ -195,8 +232,12 @@ def publish(item, text):
         chat_id=channel,
         text=text,
         parse_mode="HTML",
-        link_preview_options={"url": news_link(item), "prefer_large_media": True},
-        **buttons(item),
+        link_preview_options={
+            "url": news_link(item),
+            "prefer_large_media": True,
+            "show_above_text": PREVIEW_ABOVE,
+        },
+        **buttons(item, extra),
     )
 
 
@@ -258,10 +299,18 @@ def main():
         text = format_post(item)
         print("-" * 40)
         print(text)
+        try:
+            extra = extra_links(item)
+        except (OSError, ValueError) as err:
+            print(f"  Страница новости не открылась ({err}), попробую в следующий раз")
+            failed = True
+            break
+        for label, url in extra:
+            print(f"  [кнопка: {label} → {url}]")
         if dry_run:
             return
         try:
-            publish(item, text)
+            publish(item, text, extra)
         except TelegramError as err:
             print(f"  ОШИБКА: {err}")
             failed = True
